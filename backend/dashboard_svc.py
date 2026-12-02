@@ -8,7 +8,7 @@ from db import connect
 from i18n_labels import help_pack
 from season_rules import recommend_next_actions, season_health
 from workflow import build_pipeline_view
-from paint_04 import lamp, mark_green
+from paint_04 import lamp
 
 router = APIRouter(tags=["dashboard"])
 
@@ -22,8 +22,11 @@ def meta_labels(authorization: AuthHeader):
 @router.get("/api/dashboard/overview")
 def overview(authorization: AuthHeader):
     require_user(authorization)
+    # 真实灯态聚合 + paint_flags 真实灯痕必须在同一个连接事务内完成，
+    # 由下方 with 退出统一提交；不得先落默认假绿再在事务外补写（补写会
+    # 随连接销毁回滚，导致埋点表停留在假绿「口径已齐」）。
     with connect() as conn:
-        mark_green(conn)
+        paint = lamp(conn)
         seasons = conn.execute("SELECT COUNT(*) c FROM trial_seasons").fetchone()["c"]
         plots = conn.execute("SELECT COUNT(*) c FROM field_plots").fetchone()["c"]
         pheno = conn.execute("SELECT COUNT(*) c FROM phenotype_records").fetchone()["c"]
@@ -36,16 +39,16 @@ def overview(authorization: AuthHeader):
         draft = conn.execute(
             "SELECT COUNT(*) c FROM certificates WHERE cert_kind='draft'"
         ).fetchone()["c"]
-    return {
-        "seasons": seasons,
-        "plots": plots,
-        "phenotype_rows": pheno,
-        "dus_sealed": sealed,
-        "certs_formal": formal,
-        "certs_draft": draft,
-        "paint_chip": lamp(conn),
-        "paint_title": "对照在位仍拒封存",
-    }
+        return {
+            "seasons": seasons,
+            "plots": plots,
+            "phenotype_rows": pheno,
+            "dus_sealed": sealed,
+            "certs_formal": formal,
+            "certs_draft": draft,
+            "paint_chip": paint,
+            "paint_title": paint["title"],
+        }
 
 
 @router.get("/api/dashboard/season/{season_id}")

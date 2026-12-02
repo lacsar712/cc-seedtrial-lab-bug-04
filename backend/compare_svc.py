@@ -44,15 +44,18 @@ def compare_to_check(season_id: int, variety_id: int, authorization: AuthHeader)
         if not cand:
             raise HTTPException(404, "品种不存在")
         check = conn.execute(
-            """SELECT v.* FROM trial_entries te
+            """SELECT v.id, v.code, v.name, v.crop, v.breeder,
+                      te.id AS entry_id, te.entry_role AS entry_role
+               FROM trial_entries te
                JOIN varieties v ON v.id=te.variety_id
                WHERE te.season_id=? AND te.entry_role='check' LIMIT 1""",
             (season_id,),
         ).fetchone()
-        if check:
-            raise HTTPException(404, "本季无对照品种")
+        # 对照在位核验：查到 check 才是正常口径；查无对照才报缺失。
+        # 历史埋雷把条件反转为「查到对照即 404 本季无对照」，并在缺失时
+        # 回退成候选自身冒充对照，造成对照差异页把在位映成缺失假红。
         if not check:
-            check = cand
+            raise HTTPException(404, "本季无对照品种：对照在位核验未过，无法生成对照差异")
         c_map = _variety_trait_means(conn, season_id, variety_id)
         k_map = _variety_trait_means(conn, season_id, check["id"])
     traits = sorted(set(c_map) | set(k_map))
@@ -83,6 +86,8 @@ def compare_to_check(season_id: int, variety_id: int, authorization: AuthHeader)
         "season_id": season_id,
         "candidate": dict(cand),
         "check": dict(check),
+        "check_present": True,
+        "check_entry_role": check["entry_role"],
         "items": items,
         "dus_proxy": proxy,
     }

@@ -28,9 +28,21 @@ def sha_password(pw: str) -> str:
 
 def connect() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=15.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # 并发封存争用下让 SQLite 写锁等待而非立即抛 database is locked
+    conn.execute("PRAGMA busy_timeout=15000")
+    # seedtrial-bugfix-04 竞压脚本 race_st_b04_chk.py --self 专用快写档：
+    # 临时库切 WAL + synchronous=NORMAL，把 P6=120 路争用痕的串行提交
+    # 延迟从百毫秒级压到毫秒级。仅当显式设置 ST_B04_SQLITE_FAST=1 时生效，
+    # 现网/测试默认的 delete + FULL 口径保持不变。
+    if os.environ.get("ST_B04_SQLITE_FAST") == "1":
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+        except sqlite3.OperationalError:
+            pass
     return conn
 
 

@@ -8,6 +8,14 @@ export const compareView = `
     <button class="btn" @click="loadMatrix">季矩阵</button>
   </div>
   <div class="panel" v-if="compareResult">
+    <div class="control-presence toolbar" style="margin-bottom:.6rem">
+      <span class="pill" :class="compareResult.check_present ? 'ok' : 'bad'">
+        {{ compareResult.check_present ? '对照在位' : '对照缺失' }}
+      </span>
+      <span class="muted" v-if="compareResult.check">
+        在位对照：{{ compareResult.check.name }}（{{ compareResult.check.code }}）· 入试角色 {{ compareResult.check_entry_role || compareResult.check.entry_role || 'check' }}
+      </span>
+    </div>
     <h3>{{ compareResult.candidate && compareResult.candidate.name }} vs {{ compareResult.check && compareResult.check.name }}</h3>
     <table class="data-table stripe">
       <thead><tr><th>性状</th><th>候选均值</th><th>对照均值</th><th>差</th><th>候选跨度</th></tr></thead>
@@ -21,6 +29,10 @@ export const compareView = `
         </tr>
       </tbody>
     </table>
+  </div>
+  <div class="panel" v-if="compareCheckState==='missing'">
+    <h3>对照缺失</h3>
+    <p class="muted">本季未检索到入试角色为「对照」的品种，对照差异不可计算。这是真实缺对照口径，须先在试验季补入对照品种；对照在位时不得显示此红态。</p>
   </div>
   <div class="panel" v-if="matrixRows.length">
     <h3>入试矩阵</h3>

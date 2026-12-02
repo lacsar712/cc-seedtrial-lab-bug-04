@@ -43,6 +43,7 @@ createApp({
     const lockKey = ref("cert:1:1");
     const compareVarietyId = ref(null);
     const compareResult = ref(null);
+    const compareCheckState = ref(""); // "" 未算 | "present" 对照在位 | "missing" 真实缺对照
     const matrixRows = ref([]);
     const coverageRows = ref([]);
     const fieldbook = ref(null);
@@ -204,11 +205,24 @@ createApp({
     async function loadCompare() {
       try {
         if (!selectedSeason.value || !compareVarietyId.value) return;
-        compareResult.value = await api.get(
+        const data = await api.get(
           `/api/compare/season/${selectedSeason.value}/variety/${compareVarietyId.value}`
         );
+        compareResult.value = data;
+        // 以后端对照在位核验事实为准：check_present=true 映在位（绿），
+        // 仅当接口明确报无对照时才映缺失（红），杜绝在位映成缺失假红。
+        compareCheckState.value = data.check_present === false ? "missing" : "present";
         flashOk("对照差已算");
-      } catch (e) { flashErr(e); }
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        if (msg.includes("无对照")) {
+          compareCheckState.value = "missing";
+          compareResult.value = null;
+        } else {
+          compareCheckState.value = "";
+        }
+        flashErr(e);
+      }
     }
     async function loadMatrix() {
       try {
@@ -257,7 +271,7 @@ createApp({
       TABS, authed, user, tab, flash, flashErrFlag, canDispatch,
       overview, seasons, varieties, plots, traits, phenotypes, dusList, certificates,
       locks, audits, history, seasonBoard, selectedSeason, molabInfo, weatherInfo, stubMsg,
-      lockKey, compareVarietyId, compareResult, matrixRows, coverageRows, fieldbook, readyQueue,
+      lockKey, compareVarietyId, compareResult, compareCheckState, matrixRows, coverageRows, fieldbook, readyQueue,
       loginForm, seasonForm, phenoForm, dusForm, certForm,
       doLogin, logout, refreshAll, loadPlots, loadPheno, loadSeasonBoard, formatMap, formatMeans,
       createSeason, closeSeason, savePheno, saveDus, sealDus, draftCert, postFormalCert, promoteCert,

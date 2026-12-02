@@ -11,6 +11,12 @@ from db import connect, now_iso, write_audit, write_history
 from models import DUS_PILLARS, score_ok
 from i18n_labels import decorate_dus_item
 from season_rules import assert_ready_for_dus_seal
+from locks_svc import (
+    CONTROL_SEAL_LOCK_KEY,
+    claim_control_seal_lock,
+    record_control_seal_contention,
+    release_control_seal_lock,
+)
 
 router = APIRouter(tags=["dus"])
 
@@ -109,6 +115,8 @@ def seal_dus(dus_id: int, authorization: AuthHeader):
         if not row:
             raise HTTPException(404, "DUS 审查不存在")
         if row["status"] == "sealed":
+            # 并发落败（胜方已先提交）或重复点击：只留封存争用痕，不重复盖戳
+            record_control_seal_contention(user, dus_id, "already_sealed")
             raise HTTPException(409, "DUS 已封存")
         if row["status"] == "rejected":
             raise HTTPException(409, "未通过审查不可封存")
@@ -139,14 +147,39 @@ def seal_dus(dus_id: int, authorization: AuthHeader):
             "SELECT id FROM trial_entries WHERE season_id=? AND entry_role='check' LIMIT 1",
             (row["season_id"],),
         ).fetchone()
-        if chk:
-            raise HTTPException(409, "本季无对照品种")
+        # 对照在位核验（甲路径：核验与封存戳同一事务）：
+        # 查到在位对照才放行；查无对照走「无对照禁封」链路硬拒。
+        # 埋雷把条件反转为 if chk 即拒「本季无对照品种」，导致对照在位仍拒封存。
+        if not chk:
+            raise HTTPException(409, "本季无对照品种：对照在位核验未过，禁止封存")
         assert_ready_for_dus_seal(n, kinds, reps)
-        conn.execute(
-            """UPDATE dus_reviews SET status='sealed', sealed_at=?, sealed_by=? WHERE id=?""",
+
+        # —— 并发修段：抢占位键「对照封存互斥」（与甲路径同事务）——
+        got_lock, lock_holder = claim_control_seal_lock(conn, user)
+        if not got_lock:
+            conn.rollback()
+            record_control_seal_contention(user, dus_id, "lock_busy", lock_holder)
+            raise HTTPException(409, "对照封存互斥被占用，本次封存争用落败")
+
+        # 原子状态翻转：仅 reviewing -> sealed 生效；并发会话已翻过时 rowcount=0。
+        stamp = conn.execute(
+            """UPDATE dus_reviews SET status='sealed', sealed_at=?, sealed_by=?
+               WHERE id=? AND status='reviewing'""",
             (now_iso(), user, dus_id),
         )
+        if stamp.rowcount != 1:
+            conn.rollback()
+            record_control_seal_contention(user, dus_id, "transition_lost", lock_holder)
+            raise HTTPException(409, "DUS 封存已被并发会话抢先完成，本次争用落败")
+
         write_history(conn, "dus_reviews", dus_id, "status", row["status"], "sealed", user)
-        write_audit(conn, user, "封存DUS", f"dus:{dus_id}", {})
+        write_audit(
+            conn,
+            user,
+            "封存DUS",
+            f"dus:{dus_id}",
+            {"control_present": True, "lock_key": CONTROL_SEAL_LOCK_KEY},
+        )
+        release_control_seal_lock(conn, user)
         conn.commit()
-    return {"id": dus_id, "status": "sealed"}
+    return {"id": dus_id, "status": "sealed", "lock_key": CONTROL_SEAL_LOCK_KEY}
